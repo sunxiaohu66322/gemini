@@ -4,16 +4,29 @@ serve(async (req) => {
   try {
     const url = new URL(req.url);
 
-    // 1. 设置目标地址为 Google 官方 API
+    // 1. 锁定目标为 Google 官方
     url.host = "generativelanguage.googleapis.com";
     url.protocol = "https:";
     url.port = "443";
 
-    // 2. 移除可能导致问题的 header
+    // 2. 【关键修正】智能检测路径
+    // 如果请求路径里没带 /v1beta，我们帮它加上
+    // 这样无论你在 Cherry Studio 里填不填后缀，这里都会自动修好
+    if (!url.pathname.startsWith("/v1beta")) {
+      // 避免出现 /v1beta//models 的情况，处理一下斜杠
+      if (url.pathname.startsWith("/")) {
+         url.pathname = "/v1beta" + url.pathname;
+      } else {
+         url.pathname = "/v1beta/" + url.pathname;
+      }
+    }
+
+    // 3. 清理 header
     const headers = new Headers(req.headers);
     headers.delete("host");
+    headers.delete("x-forwarded-for");
 
-    // 3. 创建新的请求对象，原样转发所有数据
+    // 4. 发送请求
     const proxyReq = new Request(url.toString(), {
       method: req.method,
       headers: headers,
@@ -21,17 +34,17 @@ serve(async (req) => {
       redirect: "follow",
     });
 
-    // 4. 发送请求给 Google 并等待回复
     const response = await fetch(proxyReq);
 
-    // 5. 将 Google 的回复原样返回给 Cherry Studio
     return new Response(response.body, {
       status: response.status,
       headers: response.headers,
     });
-    
+
   } catch (e) {
-    // 出错时返回错误信息
-    return new Response(`Proxy Error: ${e.message}`, { status: 500 });
+    return new Response(JSON.stringify({ error: e.message }), { 
+      status: 500,
+      headers: { "Content-Type": "application/json" }
+    });
   }
 });
