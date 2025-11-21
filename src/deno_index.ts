@@ -1,90 +1,37 @@
-async function handleWebSocket(req: Request): Promise<Response> {
-  const { socket: clientWs, response } = Deno.upgradeWebSocket(req);
+import { serve } from "https://deno.land/std@0.181.0/http/server.ts";
 
-  const url = new URL(req.url);
-  const targetUrl = `wss://generativelanguage.googleapis.com${url.pathname}${url.search}`;
-
-  console.log('Target URL:', targetUrl);
-
-  const pendingMessages: string[] = [];
-  const targetWs = new WebSocket(targetUrl);
-
-  targetWs.onopen = () => {
-    console.log('Connected to Gemini');
-    pendingMessages.forEach(msg => targetWs.send(msg));
-    pendingMessages.length = 0;
-  };
-
-  clientWs.onmessage = (event) => {
-    console.log('Client message received');
-    if (targetWs.readyState === WebSocket.OPEN) {
-      targetWs.send(event.data);
-    } else {
-      pendingMessages.push(event.data);
-    }
-  };
-
-  targetWs.onmessage = (event) => {
-    console.log('Gemini message received');
-    if (clientWs.readyState === WebSocket.OPEN) {
-      clientWs.send(event.data);
-    }
-  };
-
-  clientWs.onclose = (event) => {
-    console.log('Client connection closed');
-    if (targetWs.readyState === WebSocket.OPEN) {
-      targetWs.close(1000, event.reason);
-    }
-  };
-
-  targetWs.onclose = (event) => {
-    console.log('Gemini connection closed');
-    if (clientWs.readyState === WebSocket.OPEN) {
-      clientWs.close(event.code, event.reason);
-    }
-  };
-
-  targetWs.onerror = (error) => {
-    console.error('Gemini WebSocket error:', error);
-  };
-
-  return response;
-}
-
-async function handleAPIRequest(req: Request): Promise<Response> {
+serve(async (req) => {
   try {
-    const worker = await import('./api_proxy/worker.mjs');
-    return await worker.default.fetch(req);
-  } catch (error) {
-    console.error('API request error:', error);
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
-    const errorStatus = (error as { status?: number }).status || 500;
-    return new Response(errorMessage, {
-      status: errorStatus,
-      headers: {
-        'content-type': 'text/plain;charset=UTF-8',
-      }
+    const url = new URL(req.url);
+
+    // 1. 设置目标地址为 Google 官方 API
+    url.host = "generativelanguage.googleapis.com";
+    url.protocol = "https:";
+    url.port = "443";
+
+    // 2. 移除可能导致问题的 header
+    const headers = new Headers(req.headers);
+    headers.delete("host");
+
+    // 3. 创建新的请求对象，原样转发所有数据
+    const proxyReq = new Request(url.toString(), {
+      method: req.method,
+      headers: headers,
+      body: req.body,
+      redirect: "follow",
     });
+
+    // 4. 发送请求给 Google 并等待回复
+    const response = await fetch(proxyReq);
+
+    // 5. 将 Google 的回复原样返回给 Cherry Studio
+    return new Response(response.body, {
+      status: response.status,
+      headers: response.headers,
+    });
+    
+  } catch (e) {
+    // 出错时返回错误信息
+    return new Response(`Proxy Error: ${e.message}`, { status: 500 });
   }
-}
-
-async function handleRequest(req: Request): Promise<Response> {
-  const url = new URL(req.url);
-  console.log('Request URL:', req.url);
-
-  // WebSocket 处理
-  if (req.headers.get("Upgrade")?.toLowerCase() === "websocket") {
-    return handleWebSocket(req);
-  }
-
-  if (url.pathname.endsWith("/chat/completions") ||
-    url.pathname.endsWith("/embeddings") ||
-    url.pathname.endsWith("/models")) {
-    return handleAPIRequest(req);
-  }
-
-  return new Response('ok');
-}
-
-Deno.serve(handleRequest); 
+});
